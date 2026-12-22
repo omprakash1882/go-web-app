@@ -1,0 +1,65 @@
+
+name: Build and Push Go App to GCP Artifact Registry
+
+on:
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+env:
+  PROJECT_ID: project-b7ee0284-a32d-48c6-8bc
+  GAR_LOCATION: asia-south1
+  REPOSITORY: go-web-app
+  IMAGE: go-web-app
+
+jobs:
+  build-and-push:
+    name: Build and Push Docker Image
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      # Step 1: Checkout source code
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # Step 2: Authenticate using Workload Identity Federation
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/395791586024/locations/global/workloadIdentityPools/github-pool/providers/github-provider
+          service_account: github-actions-sa@project-b7ee0284-a32d-48c6-8bc.iam.gserviceaccount.com
+
+      # Step 3: Setup Google Cloud CLI
+      - name: Setup Google Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      # Step 4: Configure Docker authentication
+      - name: Configure Docker
+        run: |
+          gcloud auth configure-docker $GAR_LOCATION-docker.pkg.dev --quiet
+
+      # Step 5: Build Docker image
+      - name: Build Docker Image
+        run: |
+          docker build -t $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:$GITHUB_SHA .
+
+      # Step 6: Push Docker image
+      - name: Push Docker Image
+        run: |
+          docker push $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:$GITHUB_SHA
+
+      # Step 7: Tag latest
+      - name: Tag Latest Image
+        run: |
+          docker tag \
+            $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:$GITHUB_SHA \
+            $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:latest
+
+          docker push \
+            $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:latest
