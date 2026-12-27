@@ -17,6 +17,6 @@ spec:
     spec:
       containers:
       - name: go-web-app
-        image: asia-south1-docker.pkg.dev/project-b7ee0284-a32d-48c6-8bc/go-web-app/go-web-app:d55f1ff7c3b0b22e19f343cac06a016d61ca0015
+        image: asia-south1-docker.pkg.dev/project-b7ee0284-a32d-48c6-8bc/go-web-app/go-web-app:f4fd3bdbf5a3311ac2418240b11ff3f4d464cfdc
         ports:
         - containerPort: 8080
