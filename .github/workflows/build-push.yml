@@ -19,7 +19,7 @@ jobs:
     name: Build, Push and Create Manifest PR
     runs-on: ubuntu-latest
 
-    # Skip manifest-only commits
+    # Skip manifest-only commit
     if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]')
 
     permissions:
