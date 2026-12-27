@@ -1,12 +1,105 @@
 
+# name: Build and Push Go App to GCP Artifact Registry
+
+# on:
+#   push:
+#     branches:
+#       - main
+#     paths-ignore:
+#       - 'k8s/**'
+
+#   workflow_dispatch:
+
+# env:
+#   PROJECT_ID: project-b7ee0284-a32d-48c6-8bc
+#   GAR_LOCATION: asia-south1
+#   REPOSITORY: go-web-app
+#   IMAGE: go-web-app
+
+# jobs:
+#   build-and-push:
+#     name: Build, Push and Update Manifest
+#     runs-on: ubuntu-latest
+
+#     permissions:
+#       contents: write
+#       id-token: write
+
+#     steps:
+#       # Step 1: Checkout source code
+#       - name: Checkout code
+#         uses: actions/checkout@v4
+
+#       # Step 2: Authenticate using Workload Identity Federation
+#       - name: Authenticate to Google Cloud
+#         uses: google-github-actions/auth@v2
+#         with:
+#           workload_identity_provider: projects/395791586024/locations/global/workloadIdentityPools/github-pool/providers/github-provider
+#           service_account: github-actions-sa@project-b7ee0284-a32d-48c6-8bc.iam.gserviceaccount.com
+
+#       # Step 3: Setup Google Cloud CLI
+#       - name: Setup Google Cloud SDK
+#         uses: google-github-actions/setup-gcloud@v2
+
+#       # Step 4: Configure Docker authentication
+#       - name: Configure Docker
+#         run: |
+#           gcloud auth configure-docker $GAR_LOCATION-docker.pkg.dev --quiet
+
+#       # Step 5: Build Docker image
+#       - name: Build Docker Image
+#         run: |
+#           docker build -t $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:$GITHUB_SHA .
+
+#       # Step 6: Push Docker image
+#       - name: Push Docker Image
+#         run: |
+#           docker push $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:$GITHUB_SHA
+
+#       # Step 7: Tag latest
+#       - name: Tag Latest Image
+#         run: |
+#           docker tag \
+#             $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:$GITHUB_SHA \
+#             $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:latest
+
+#           docker push \
+#             $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:latest
+
+#       # Step 8: Update Kubernetes deployment manifest
+#       - name: Update deployment image
+#         run: |
+#           IMAGE_URI="$GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:$GITHUB_SHA"
+
+#           sed -i "s|go-web-app:.*|go-web-app:$GITHUB_SHA|" k8s/deployment.yaml
+
+#           echo "Updated deployment.yaml:"
+#           grep "image:" k8s/deployment.yaml
+
+#       # Step 9: Commit and push updated manifest
+#       - name: Commit and Push Manifest
+#         run: |
+#           git config user.name "github-actions[bot]"
+#           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+#           git add k8s/deployment.yaml
+
+#           if git diff --cached --quiet; then
+#             echo "No manifest changes to commit"
+#             exit 0
+#           fi
+
+#           git commit -m "chore: update Go app image to $GITHUB_SHA"
+
+#           git push origin HEAD:main
+
+
 name: Build and Push Go App to GCP Artifact Registry
 
 on:
   push:
     branches:
       - main
-    paths-ignore:
-      - 'k8s/**'
 
   workflow_dispatch:
 
@@ -18,77 +111,110 @@ env:
 
 jobs:
   build-and-push:
-    name: Build, Push and Update Manifest
+    name: Build, Push and Create Manifest PR
     runs-on: ubuntu-latest
+
+    # Avoid rebuilding when a manifest-only PR is merged
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]')
 
     permissions:
       contents: write
       id-token: write
+      pull-requests: write
 
     steps:
-      # Step 1: Checkout source code
+      # 1. Checkout source code
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # Step 2: Authenticate using Workload Identity Federation
+      # 2. Authenticate using Workload Identity Federation
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: projects/395791586024/locations/global/workloadIdentityPools/github-pool/providers/github-provider
           service_account: github-actions-sa@project-b7ee0284-a32d-48c6-8bc.iam.gserviceaccount.com
 
-      # Step 3: Setup Google Cloud CLI
+      # 3. Setup Google Cloud CLI
       - name: Setup Google Cloud SDK
         uses: google-github-actions/setup-gcloud@v2
 
-      # Step 4: Configure Docker authentication
+      # 4. Configure Docker authentication
       - name: Configure Docker
         run: |
           gcloud auth configure-docker $GAR_LOCATION-docker.pkg.dev --quiet
 
-      # Step 5: Build Docker image
+      # 5. Build Docker image
       - name: Build Docker Image
         run: |
-          docker build -t $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:$GITHUB_SHA .
+          docker build \
+            -t $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:$GITHUB_SHA .
 
-      # Step 6: Push Docker image
+      # 6. Push immutable image
       - name: Push Docker Image
         run: |
-          docker push $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:$GITHUB_SHA
-
-      # Step 7: Tag latest
-      - name: Tag Latest Image
-        run: |
-          docker tag \
-            $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:$GITHUB_SHA \
-            $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:latest
-
           docker push \
-            $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:latest
+            $GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:$GITHUB_SHA
 
-      # Step 8: Update Kubernetes deployment manifest
-      - name: Update deployment image
+      # 7. Locate Kubernetes deployment manifest
+      - name: Locate Deployment Manifest
+        id: locate
+        run: |
+          mapfile -t MANIFESTS < <(
+            find . -type f -name "deployment.yaml" \
+              -not -path "./.git/*"
+          )
+
+          if [ "${#MANIFESTS[@]}" -ne 1 ]; then
+            echo "Expected exactly one deployment.yaml, found ${#MANIFESTS[@]}"
+            printf '%s\n' "${MANIFESTS[@]}"
+            exit 1
+          fi
+
+          MANIFEST="${MANIFESTS[0]}"
+          MANIFEST="${MANIFEST#./}"
+
+          echo "manifest=$MANIFEST" >> "$GITHUB_OUTPUT"
+          echo "Found manifest: $MANIFEST"
+
+      # 8. Update image tag in Kubernetes manifest
+      - name: Update Kubernetes Manifest
+        env:
+          MANIFEST: ${{ steps.locate.outputs.manifest }}
         run: |
           IMAGE_URI="$GAR_LOCATION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE:$GITHUB_SHA"
 
-          sed -i "s|go-web-app:.*|go-web-app:$GITHUB_SHA|" k8s/deployment.yaml
-
-          echo "Updated deployment.yaml:"
-          grep "image:" k8s/deployment.yaml
-
-      # Step 9: Commit and push updated manifest
-      - name: Commit and Push Manifest
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git add k8s/deployment.yaml
-
-          if git diff --cached --quiet; then
-            echo "No manifest changes to commit"
-            exit 0
+          if ! grep -qE '^[[:space:]]*image:[[:space:]]*.*go-web-app' "$MANIFEST"; then
+            echo "Could not find go-web-app image in $MANIFEST"
+            exit 1
           fi
 
-          git commit -m "chore: update Go app image to $GITHUB_SHA"
+          sed -i -E \
+            '/^[[:space:]]*image:[[:space:]]*.*go-web-app/s|(^[[:space:]]*image:[[:space:]]*).*$|\1'"$IMAGE_URI"'|' \
+            "$MANIFEST"
 
-          git push origin HEAD:main
+          echo "Updated manifest:"
+          grep "image:" "$MANIFEST"
+
+      # 9. Create or update Pull Request
+      - name: Create Manifest Pull Request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ github.token }}
+          branch: automation/update-go-app-image
+          base: main
+          delete-branch: true
+          add-paths: ${{ steps.locate.outputs.manifest }}
+          commit-message: "chore: update Go app image [skip ci]"
+          title: "chore: update Go app image"
+          body: |
+            ## Automated Image Update
+
+            A new Go application image has been built and pushed to Artifact Registry.
+
+            **Image tag:** `${{ github.sha }}`
+
+            **Image URI:**
+            `asia-south1-docker.pkg.dev/project-b7ee0284-a32c-48c6-8bc/go-web-app/go-web-app:${{ github.sha }}`
+
+            Please review the Kubernetes manifest change and merge this PR to trigger Argo CD deployment.
+
